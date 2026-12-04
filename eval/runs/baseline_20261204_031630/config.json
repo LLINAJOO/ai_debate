@@ -1,0 +1,10 @@
+{
+  "label": "baseline",
+  "started": "20261204_031630",
+  "model": "qwen3:8b",
+  "rounds": 1,
+  "temperature": 0.3,
+  "dataset": "eval/dataset.csv",
+  "tasks": 30,
+  "concurrency": 1
+}

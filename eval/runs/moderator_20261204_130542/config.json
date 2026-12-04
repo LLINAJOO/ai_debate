@@ -1,0 +1,10 @@
+{
+  "label": "moderator",
+  "started": "20261204_130542",
+  "model": "qwen3:8b",
+  "rounds": 1,
+  "temperature": 0.3,
+  "dataset": "eval/dataset_small.csv",
+  "tasks": 11,
+  "concurrency": 1
+}

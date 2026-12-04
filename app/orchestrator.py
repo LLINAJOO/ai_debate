@@ -22,7 +22,11 @@ def _user_message(task: str, discussion: list[DiscussionEntry], role: dict,
     if rnd and rnd > 1:
         msg += (f"Это раунд {rnd} из {rounds}. Учти замечания предыдущего раунда "
                 "и уточни или измени свою позицию.\n")
-    return msg + f"Твоя задача: {role['instruction']}"
+        return msg + (
+        f"Твоя задача: {role['instruction']}\n"
+        "Ответь на том же языке, на котором написана задача пользователя "
+        "(а не на языке этих инструкций)."
+    )
 
 
 def _add(total: Usage, u: Usage) -> None:
