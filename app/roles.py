@@ -1,6 +1,8 @@
 """Агенты обсуждения. Чтобы добавить участника — добавьте запись в ROLES
 и его id в DISCUSSION_ORDER (схема ответа — в app/schemas.py)."""
 
+from app.security import SECURITY_INSTRUCTIONS
+
 from app.schemas import (
     CriticOutput, JudgeOutput, MediatorOutput, OpponentOutput, ResearcherOutput,
 )
@@ -72,6 +74,10 @@ JUDGE = {
     "schema": JudgeOutput,
 }
 
+def system_prompt(role: dict, security_enabled: bool = False) -> str:
+    prompt = f"{role['system']} {COMMON_RULES}"
 
-def system_prompt(role: dict) -> str:
-    return f"{role['system']} {COMMON_RULES}"
+    if security_enabled:
+        prompt += "\n\n" + SECURITY_INSTRUCTIONS
+
+    return prompt

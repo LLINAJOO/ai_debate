@@ -95,7 +95,8 @@ async def debate(req: DebateRequest, llm: LLMClient = Depends(get_llm)):
     started = time.perf_counter()
     try:
         discussion, final, usage, calls = await run_debate(
-            llm, req.task, req.temperature, req.rounds, req.prompt_version, req.judge_mode
+            llm, req.task, req.temperature, req.rounds,
+            req.prompt_version, req.judge_mode, req.security_enabled
         )
     except (LLMError, LLMValidationError) as e:
         raise HTTPException(status_code=502, detail=_error_text(e))
@@ -118,7 +119,8 @@ async def debate_stream(req: DebateRequest, llm: LLMClient = Depends(get_llm)):
     async def gen():
         try:
             async for ev in debate_events(
-                llm, req.task, req.temperature, req.rounds, req.prompt_version, req.judge_mode
+                llm, req.task, req.temperature, req.rounds,
+                req.prompt_version, req.judge_mode, req.security_enabled
             ):
                 if ev["type"] == "start":
                     yield _line(ev)

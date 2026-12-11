@@ -30,6 +30,10 @@ class DebateRequest(BaseModel):
         description="Режим Судьи: plain — обычный отчёт; sgr — Schema-Guided Reasoning "
                     "(рассуждение по шагам внутри схемы, см. app/sgr.py).",
     )
+    security_enabled: bool = Field(
+        False,
+        description="Включение защитных инструкций и проверок безопасности.",
+    )
 
 
 # ---------- Структуры ответов агентов ----------
