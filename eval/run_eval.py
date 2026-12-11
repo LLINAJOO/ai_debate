@@ -43,14 +43,19 @@ def load_dataset(path: Path) -> list[dict]:
 
 # ---------- Запросы к API ----------
 
-async def run_one(client: httpx.AsyncClient, row: dict, rounds: int, temperature: float) -> dict:
+async def run_one(client: httpx.AsyncClient, row: dict, rounds: int, temperature: float,
+                  prompt_version: str | None = None, judge_mode: str = "plain") -> dict:
     rec = {"id": row["id"], "category": row["category"], "task": row["task"],
            "ok": False, "http_status": None, "error": None,
            "wall_seconds": None, "response": None}
     started = time.perf_counter()
     try:
-        r = await client.post("/debate", json={
-            "task": row["task"], "rounds": rounds, "temperature": temperature})
+        body = {"task": row["task"], "rounds": rounds, "temperature": temperature}
+        if prompt_version:
+            body["prompt_version"] = prompt_version
+        if judge_mode != "plain":
+            body["judge_mode"] = judge_mode
+        r = await client.post("/debate", json=body)
         rec["http_status"] = r.status_code
         if r.status_code == 200:
             rec["ok"], rec["response"] = True, r.json()
@@ -65,7 +70,8 @@ async def run_one(client: httpx.AsyncClient, row: dict, rounds: int, temperature
     return rec
 
 
-async def run_all(client, dataset, rounds, temperature, concurrency, raw_path: Path) -> list[dict]:
+async def run_all(client, dataset, rounds, temperature, concurrency, raw_path: Path,
+                  prompt_version: str | None = None, judge_mode: str = "plain") -> list[dict]:
     sem = asyncio.Semaphore(concurrency)
     done = 0
     total = len(dataset)
@@ -73,7 +79,7 @@ async def run_all(client, dataset, rounds, temperature, concurrency, raw_path: P
     async def worker(row):
         nonlocal done
         async with sem:
-            rec = await run_one(client, row, rounds, temperature)
+            rec = await run_one(client, row, rounds, temperature, prompt_version, judge_mode)
         done += 1
         mark = "ok " if rec["ok"] else "ERR"
         print(f"[{done}/{total}] {mark} {rec['id']}  {rec['wall_seconds']} с"
@@ -162,15 +168,18 @@ async def execute(client, dataset, args) -> Path:
     config = {"label": args.label, "started": stamp, "model": health.get("model"),
               "rounds": args.rounds, "temperature": args.temperature,
               "dataset": str(args.dataset), "tasks": len(dataset),
-              "concurrency": args.concurrency}
+              "concurrency": args.concurrency,
+              "prompt_version": getattr(args, "prompt_version", None),
+              "judge_mode": getattr(args, "judge_mode", "plain")}
     (run_dir / "config.json").write_text(json.dumps(config, ensure_ascii=False, indent=2),
                                          encoding="utf-8")
-    print(f"Прогон: {run_dir}\nМодель: {config['model']}, раундов: {args.rounds}, "
+    print(f"Прогон: {run_dir}\nМодель: {config['model']}, промпт: {config['prompt_version'] or 'текущий'}, раундов: {args.rounds}, "
           f"температура: {args.temperature}, задач: {len(dataset)}\n")
 
     raw_path = run_dir / "results.jsonl"
     records = await run_all(client, dataset, args.rounds, args.temperature,
-                            args.concurrency, raw_path)
+                            args.concurrency, raw_path, getattr(args, "prompt_version", None),
+                            getattr(args, "judge_mode", "plain"))
     write_summary(records, run_dir / "summary.csv")
     print_stats("Итог прогона", stats(records))
     print(f"\nСводная таблица: {run_dir / 'summary.csv'}"
@@ -231,6 +240,11 @@ def main() -> None:
     r.add_argument("--concurrency", type=int, default=1,
                    help="сколько задач одновременно (для Ollama оставьте 1)")
     r.add_argument("--timeout", type=float, default=900, help="таймаут одной задачи, сек")
+    r.add_argument("--judge-mode", default="plain", choices=["plain", "sgr"],
+                   help="режим Судьи: plain (обычный) или sgr (Schema-Guided Reasoning)")
+    r.add_argument("--prompt-version", default=None,
+                   choices=[f"v{i}" for i in range(9)],
+                   help="версия промпта (app/prompts.py); без параметра — текущие промпты")
     r.add_argument("--limit", type=int, default=0, help="взять только первые N задач (проверка)")
 
     c = sub.add_parser("compare", help="сравнить два прогона")

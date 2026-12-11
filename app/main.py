@@ -13,7 +13,7 @@ from app.config import get_settings
 from app.llm import LLMClient, LLMError, LLMValidationError
 from app.orchestrator import debate_events, run_debate
 from app.roles import DISCUSSION_ORDER, JUDGE, ROLES
-from app.schemas import DebateRequest, DebateResponse
+from app.schemas import DebateRequest, DebateResponse, JudgeSGR
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("ai_debate_lab")
@@ -41,17 +41,22 @@ def get_llm(request: Request) -> LLMClient:
 
 def _build_response(req: DebateRequest, llm: LLMClient, discussion, final, usage, calls,
                     started: float) -> DebateResponse:
+    sgr = final if isinstance(final, JudgeSGR) else None
     return DebateResponse(
         task=req.task,
         model=llm.model,
         temperature=req.temperature,
         rounds=req.rounds,
         discussion=discussion,
-        final_report=final,
+        final_report=sgr.to_report() if sgr else final,
         report_by=JUDGE["title"],
         llm_calls=calls,
         usage=usage,
         latency_seconds=round(time.perf_counter() - started, 3),
+        prompt_version=req.prompt_version,
+        judge_mode=req.judge_mode,
+        judge_analysis=sgr.analysis if sgr else None,
+        judge_confidence=sgr.confidence if sgr else None,
     )
 
 
@@ -90,7 +95,7 @@ async def debate(req: DebateRequest, llm: LLMClient = Depends(get_llm)):
     started = time.perf_counter()
     try:
         discussion, final, usage, calls = await run_debate(
-            llm, req.task, req.temperature, req.rounds
+            llm, req.task, req.temperature, req.rounds, req.prompt_version, req.judge_mode
         )
     except (LLMError, LLMValidationError) as e:
         raise HTTPException(status_code=502, detail=_error_text(e))
@@ -112,7 +117,9 @@ async def debate_stream(req: DebateRequest, llm: LLMClient = Depends(get_llm)):
 
     async def gen():
         try:
-            async for ev in debate_events(llm, req.task, req.temperature, req.rounds):
+            async for ev in debate_events(
+                llm, req.task, req.temperature, req.rounds, req.prompt_version, req.judge_mode
+            ):
                 if ev["type"] == "start":
                     yield _line(ev)
                 elif ev["type"] == "entry":

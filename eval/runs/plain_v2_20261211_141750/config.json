@@ -1,0 +1,12 @@
+{
+  "label": "plain_v2",
+  "started": "20261211_141750",
+  "model": "deepseek-flash",
+  "rounds": 1,
+  "temperature": 0.3,
+  "dataset": "eval/dataset_small.csv",
+  "tasks": 11,
+  "concurrency": 1,
+  "prompt_version": "v2",
+  "judge_mode": "plain"
+}

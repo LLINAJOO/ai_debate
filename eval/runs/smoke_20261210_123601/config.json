@@ -1,0 +1,11 @@
+{
+  "label": "smoke",
+  "started": "20261210_123601",
+  "model": "deepseek-flash",
+  "rounds": 1,
+  "temperature": 0.3,
+  "dataset": "eval/dataset_small.csv",
+  "tasks": 2,
+  "concurrency": 1,
+  "prompt_version": "v8"
+}

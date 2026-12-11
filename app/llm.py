@@ -74,9 +74,10 @@ class LLMClient:
         user: str,
         schema_model: type[T],
         temperature: float,
+        append_schema: bool = True,
     ) -> tuple[T, Usage]:
         """Вызывает LLM и возвращает проверенный Pydantic-объект + расход токенов."""
-        if self.settings.structured_output_mode != "json_schema":
+        if self.settings.structured_output_mode != "json_schema" and append_schema:
             # В этих режимах схему провайдер не навязывает — описываем её в промпте.
             system += (
                 "\n\nВерни ТОЛЬКО валидный JSON-объект, строго соответствующий схеме:\n"

@@ -1,0 +1,10 @@
+{
+  "label": "smoke",
+  "started": "20261204_031020",
+  "model": "qwen3:8b",
+  "rounds": 1,
+  "temperature": 0.3,
+  "dataset": "eval/dataset.csv",
+  "tasks": 2,
+  "concurrency": 1
+}

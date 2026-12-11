@@ -2,8 +2,10 @@ import json
 from collections.abc import AsyncIterator
 
 from app.llm import LLMClient, LLMError, LLMValidationError
+from app.prompts import build_prompt
 from app.roles import DISCUSSION_ORDER, JUDGE, JUDGE_ID, ROLES, system_prompt
-from app.schemas import DiscussionEntry, JudgeOutput, Usage
+from app.schemas import DiscussionEntry, JudgeOutput, JudgeSGR, Usage
+from app.sgr import JUDGE_SGR, SGR_SYSTEM
 
 
 def _transcript(discussion: list[DiscussionEntry]) -> str:
@@ -22,7 +24,7 @@ def _user_message(task: str, discussion: list[DiscussionEntry], role: dict,
     if rnd and rnd > 1:
         msg += (f"Это раунд {rnd} из {rounds}. Учти замечания предыдущего раунда "
                 "и уточни или измени свою позицию.\n")
-        return msg + (
+    return msg + (
         f"Твоя задача: {role['instruction']}\n"
         "Ответь на том же языке, на котором написана задача пользователя "
         "(а не на языке этих инструкций)."
@@ -35,11 +37,23 @@ def _add(total: Usage, u: Usage) -> None:
     total.total_tokens += u.total_tokens or 0
 
 
-async def _ask(llm: LLMClient, role: dict, user: str, temperature: float):
+def _prompts(prompt_version: str | None, role_id: str, role: dict, task: str,
+             discussion: list[DiscussionEntry], rnd: int | None = None,
+             rounds: int | None = None) -> tuple[str, str, bool]:
+    """Системный и пользовательский промпты. Без prompt_version — как раньше (roles.py)."""
+    if prompt_version is None:
+        return system_prompt(role), _user_message(task, discussion, role, rnd, rounds), False
+    p = build_prompt(prompt_version, role_id, role, task, discussion, rnd, rounds)
+    return p.system, p.user, p.explicit_format
+
+
+async def _ask(llm: LLMClient, role: dict, system: str, user: str, temperature: float,
+               explicit_format: bool = False):
     try:
         return await llm.generate_structured(
-            system=system_prompt(role), user=user,
+            system=system, user=user,
             schema_model=role["schema"], temperature=temperature,
+            append_schema=not explicit_format,
         )
     except LLMError as e:
         raise LLMError(f"{role['title']}: {e}") from e
@@ -48,7 +62,8 @@ async def _ask(llm: LLMClient, role: dict, user: str, temperature: float):
 
 
 async def debate_events(
-    llm: LLMClient, task: str, temperature: float, rounds: int
+    llm: LLMClient, task: str, temperature: float, rounds: int,
+    prompt_version: str | None = None, judge_mode: str = "plain",
 ) -> AsyncIterator[dict]:
     """Исследователь → Критик → Оппонент → Модератор (× rounds) → Судья.
 
@@ -63,9 +78,9 @@ async def debate_events(
             role = ROLES[role_id]
             yield {"type": "start", "role": role_id, "title": role["title"],
                    "round": rnd, "rounds": rounds}
-            out, usage = await _ask(
-                llm, role, _user_message(task, discussion, role, rnd, rounds), temperature
-            )
+            system, user, explicit = _prompts(
+                prompt_version, role_id, role, task, discussion, rnd, rounds)
+            out, usage = await _ask(llm, role, system, user, temperature, explicit)
             _add(total, usage)
             calls += 1
             entry = DiscussionEntry(
@@ -76,18 +91,23 @@ async def debate_events(
 
     yield {"type": "start", "role": JUDGE_ID, "title": JUDGE["title"],
            "round": None, "rounds": rounds}
-    final, usage = await _ask(llm, JUDGE, _user_message(task, discussion, JUDGE), temperature)
+    judge = JUDGE_SGR if judge_mode == "sgr" else JUDGE
+    system, user, explicit = _prompts(prompt_version, JUDGE_ID, judge, task, discussion)
+    if judge_mode == "sgr" and prompt_version is not None:
+        system = f"{system}\n\n{SGR_SYSTEM}"   # в версиях промпта описание шагов добавляем отдельно
+    final, usage = await _ask(llm, judge, system, user, temperature, explicit)
     _add(total, usage)
     calls += 1
-    assert isinstance(final, JudgeOutput)
+    assert isinstance(final, (JudgeOutput, JudgeSGR))
     yield {"type": "final", "discussion": discussion, "final": final,
            "usage": total, "calls": calls}
 
 
-async def run_debate(llm: LLMClient, task: str, temperature: float, rounds: int):
+async def run_debate(llm: LLMClient, task: str, temperature: float, rounds: int,
+                     prompt_version: str | None = None, judge_mode: str = "plain"):
     """Запускает всё обсуждение целиком и возвращает итог (без потока событий)."""
     result = None
-    async for ev in debate_events(llm, task, temperature, rounds):
+    async for ev in debate_events(llm, task, temperature, rounds, prompt_version, judge_mode):
         if ev["type"] == "final":
             result = (ev["discussion"], ev["final"], ev["usage"], ev["calls"])
     return result
