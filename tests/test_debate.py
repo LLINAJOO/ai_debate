@@ -178,3 +178,49 @@ def test_brevity_rule_in_prompt(client_factory):
     client, fake = client_factory(good_run())
     client.post("/debate", json={"task": "Свой курьер или подрядчик?"})
     assert "кратко" in fake.calls[0]["messages"][0]["content"]
+
+def test_rag_returns_sources_and_passes_context(client_factory):
+    client, fake = client_factory(good_run())
+
+    response = client.post(
+        "/debate",
+        json={
+            "task": "Какие преимущества и недостатки микросервисной архитектуры?"
+        },
+    )
+
+    assert response.status_code == 200
+
+    body = response.json()
+
+    # API возвращает найденные источники
+    assert len(body["retrieved_sources"]) > 0
+
+    # Источники относятся к нашей базе знаний
+    assert all(
+        source["source"].endswith(".md")
+        for source in body["retrieved_sources"]
+    )
+
+    # Найденный контекст передаётся первому агенту
+    first_agent_prompt = fake.calls[0]["messages"][1]["content"]
+
+    assert "Дополнительный контекст из базы знаний" in first_agent_prompt
+    assert "software_architecture.md" in first_agent_prompt
+
+
+def test_rag_stream_returns_sources(client_factory):
+    client, _ = client_factory(good_run())
+
+    events = _stream(
+        client,
+        task="Какие преимущества и недостатки микросервисной архитектуры?",
+    )
+
+    result = events[-1]["data"]
+
+    assert len(result["retrieved_sources"]) > 0
+    assert any(
+        source["source"].endswith(".md")
+        for source in result["retrieved_sources"]
+    )
