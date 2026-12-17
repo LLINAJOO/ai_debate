@@ -1,7 +1,9 @@
+
 import re
 from dataclasses import dataclass
 from pathlib import Path
 
+import pymorphy3
 from rank_bm25 import BM25Okapi
 
 
@@ -17,13 +19,62 @@ class BM25Retriever:
         self.knowledge_dir = Path(knowledge_dir)
         self.chunks: list[RetrievedChunk] = []
         self.bm25 = None
+        self.morph = pymorphy3.MorphAnalyzer()
 
         self._load_documents()
 
     def _tokenize(self, text: str) -> list[str]:
-        return re.findall(r"[a-zа-яё0-9]+", text.lower())
+        words = re.findall(r"[a-zа-яё0-9]+", text.lower())
 
-    def _split_into_chunks(self, text: str, source: str) -> list[RetrievedChunk]:
+        normalized_words = []
+
+        for word in words:
+            if re.fullmatch(r"[а-яё]+", word):
+                word = self.morph.parse(word)[0].normal_form
+
+            normalized_words.append(word)
+
+        return normalized_words
+
+    def _expand_query(self, query: str) -> str:
+        expansions = {
+            "микросервис": [
+                "независимое масштабирование",
+                "независимое развертывание",
+                "инфраструктура",
+            ],
+            "mongodb": [
+                "документная база данных",
+                "гибкая структура",
+                "вложенные объекты",
+            ],
+            "документный": [
+                "изменение структуры",
+                "вложенные данные",
+                "гибкая схема",
+            ],
+            "сопровождение": [
+                "модульная архитектура",
+                "самостоятельные компоненты",
+                "границы модулей",
+            ],
+        }
+
+        words = self._tokenize(query)
+        expanded_terms = []
+
+        for word in words:
+            for keyword, related_terms in expansions.items():
+                keyword_normalized = self._tokenize(keyword)
+
+                if word in keyword_normalized:
+                    expanded_terms.extend(related_terms)
+
+        return query + " " + " ".join(expanded_terms)
+
+    def _split_into_chunks(
+        self, text: str, source: str
+    ) -> list[RetrievedChunk]:
         sections = re.split(r"(?m)(?=^#{1,3}\s)", text)
 
         chunks = []
@@ -68,10 +119,11 @@ class BM25Retriever:
             self.bm25 = BM25Okapi(tokenized_chunks)
 
     def search(self, query: str, top_k: int = 3) -> list[RetrievedChunk]:
-        if not self.bm25 or not self.chunks:
+        if not self.chunks or self.bm25 is None:
             return []
 
-        query_tokens = self._tokenize(query)
+        expanded_query = self._expand_query(query)
+        query_tokens = self._tokenize(expanded_query)
 
         if not query_tokens:
             return []

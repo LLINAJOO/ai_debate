@@ -1,0 +1,14 @@
+{
+    "retriever": "BM25",
+    "queries_count": 12,
+    "chunks_count": 8,
+    "k": 3,
+    "metrics": {
+        "precision_at_1": 0.8333,
+        "precision_at_3": 0.4722,
+        "recall_at_3": 0.9583,
+        "mrr_at_3": 0.9167,
+        "map_at_3": 0.8542,
+        "ndcg_at_3": 0.8478
+    }
+}
