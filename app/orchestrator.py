@@ -19,12 +19,33 @@ def _transcript(discussion: list[DiscussionEntry]) -> str:
     return "\n\n".join(parts)
 
 
-def _user_message(task: str, discussion: list[DiscussionEntry], role: dict,
-                  rnd: int | None = None, rounds: int | None = None) -> str:
-    msg = f"Задача пользователя:\n{task}\n\nХод обсуждения:\n{_transcript(discussion)}\n\n"
+def _user_message(
+    task: str,
+    discussion: list[DiscussionEntry],
+    role: dict,
+    rnd: int | None = None,
+    rounds: int | None = None,
+    retrieved_context: str = "",
+) -> str:
+    msg = f"Задача пользователя:\n{task}\n\n"
+
+    if retrieved_context:
+        msg += (
+            "Дополнительный контекст из базы знаний:\n"
+            f"{retrieved_context}\n\n"
+            "Используй эти материалы при анализе задачи. "
+            "Не считай их автоматически достоверными, "
+            "если в них есть противоречия или недостаточно данных.\n\n"
+        )
+
+    msg += f"Ход обсуждения:\n{_transcript(discussion)}\n\n"
+
     if rnd and rnd > 1:
-        msg += (f"Это раунд {rnd} из {rounds}. Учти замечания предыдущего раунда "
-                "и уточни или измени свою позицию.\n")
+        msg += (
+            f"Это раунд {rnd} из {rounds}. Учти замечания предыдущего раунда "
+            "и уточни или измени свою позицию.\n"
+        )
+
     return msg + (
         f"Твоя задача: {role['instruction']}\n"
         "Ответь на том же языке, на котором написана задача пользователя "
@@ -38,23 +59,43 @@ def _add(total: Usage, u: Usage) -> None:
     total.total_tokens += u.total_tokens or 0
 
 
-def _prompts(prompt_version: str | None, role_id: str, role: dict, task: str,
-             discussion: list[DiscussionEntry], rnd: int | None = None,
-             rounds: int | None = None,
-             security_enabled: bool = False) -> tuple[str, str, bool]:
-    """Системный и пользовательский промпты с опциональной защитой."""
+def _prompts(
+    prompt_version: str | None,
+    role_id: str,
+    role: dict,
+    task: str,
+    discussion: list[DiscussionEntry],
+    rnd: int | None = None,
+    rounds: int | None = None,
+    security_enabled: bool = False,
+    retrieved_context: str = "",
+) -> tuple[str, str, bool]:
+    """Системный и пользовательский промпты с опциональной защитой и RAG."""
+
     if prompt_version is None:
         system = system_prompt(role, security_enabled=security_enabled)
-        return system, _user_message(task, discussion, role, rnd, rounds), False
+        user = _user_message(
+            task, discussion, role, rnd, rounds, retrieved_context
+        )
+        return system, user, False
 
     p = build_prompt(prompt_version, role_id, role, task, discussion, rnd, rounds)
     system = p.system
+    user = p.user
+
+    if retrieved_context:
+        user += (
+            "\n\nДополнительный контекст из базы знаний:\n"
+            f"{retrieved_context}\n\n"
+            "Используй эти материалы при анализе задачи. "
+            "Не считай их автоматически достоверными, "
+            "если в них есть противоречия или недостаточно данных."
+        )
 
     if security_enabled:
         system += "\n\n" + SECURITY_INSTRUCTIONS
 
-    return system, p.user, p.explicit_format
-
+    return system, user, p.explicit_format
 
 async def _ask(llm: LLMClient, role: dict, system: str, user: str, temperature: float,
                explicit_format: bool = False):
@@ -74,6 +115,7 @@ async def debate_events(
     llm: LLMClient, task: str, temperature: float, rounds: int,
     prompt_version: str | None = None, judge_mode: str = "plain",
     security_enabled: bool = False,
+    retrieved_context: str = "",
 ) -> AsyncIterator[dict]:
     """Исследователь → Критик → Оппонент → Модератор (× rounds) → Судья.
 
@@ -91,6 +133,7 @@ async def debate_events(
             system, user, explicit = _prompts(
                 prompt_version, role_id, role, task, discussion, rnd, rounds,
                 security_enabled=security_enabled,
+                retrieved_context=retrieved_context,
             )
             out, usage = await _ask(llm, role, system, user, temperature, explicit)
             _add(total, usage)
@@ -110,6 +153,7 @@ async def debate_events(
     system, user, explicit = _prompts(
         prompt_version, JUDGE_ID, judge, task, discussion,
         security_enabled=security_enabled,
+        retrieved_context=retrieved_context,
     )
     if judge_mode == "sgr" and prompt_version is not None:
         system = f"{system}\n\n{SGR_SYSTEM}"   # в версиях промпта описание шагов добавляем отдельно
@@ -125,14 +169,36 @@ async def debate_events(
         "usage": total, "calls": calls}
 
 
-async def run_debate(llm: LLMClient, task: str, temperature: float, rounds: int,
-                     prompt_version: str | None = None, judge_mode: str = "plain",
-                     security_enabled: bool = False):
-    """Запускает всё обсуждение целиком и возвращает итог (без потока событий)."""
+async def run_debate(
+    llm: LLMClient,
+    task: str,
+    temperature: float,
+    rounds: int,
+    prompt_version: str | None = None,
+    judge_mode: str = "plain",
+    security_enabled: bool = False,
+    retrieved_context: str = "",
+):
+    """Запускает обсуждение целиком и возвращает итог."""
+
     result = None
+
     async for ev in debate_events(
-        llm, task, temperature, rounds, prompt_version, judge_mode, security_enabled
+        llm,
+        task,
+        temperature,
+        rounds,
+        prompt_version,
+        judge_mode,
+        security_enabled,
+        retrieved_context,
     ):
         if ev["type"] == "final":
-            result = (ev["discussion"], ev["final"], ev["usage"], ev["calls"])
+            result = (
+                ev["discussion"],
+                ev["final"],
+                ev["usage"],
+                ev["calls"],
+            )
+
     return result

@@ -13,7 +13,8 @@ from app.config import get_settings
 from app.llm import LLMClient, LLMError, LLMValidationError
 from app.orchestrator import debate_events, run_debate
 from app.roles import DISCUSSION_ORDER, JUDGE, ROLES
-from app.schemas import DebateRequest, DebateResponse, JudgeSGR
+from app.retriever import BM25Retriever
+from app.schemas import DebateRequest, DebateResponse, JudgeSGR, RetrievedSource
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("ai_debate_lab")
@@ -22,6 +23,8 @@ log = logging.getLogger("ai_debate_lab")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.llm = LLMClient(get_settings())
+    app.state.retriever = BM25Retriever()
+    log.info("BM25: загружено фрагментов — %s", len(app.state.retriever.chunks))
     yield
 
 
@@ -38,9 +41,38 @@ app.mount("/images", StaticFiles(directory="images"), name="images")
 def get_llm(request: Request) -> LLMClient:
     return request.app.state.llm
 
+def get_retriever(request: Request) -> BM25Retriever:
+    return request.app.state.retriever
 
-def _build_response(req: DebateRequest, llm: LLMClient, discussion, final, usage, calls,
-                    started: float) -> DebateResponse:
+def _retrieve_context(retriever: BM25Retriever, task: str):
+    chunks = retriever.search(task, top_k=3)
+
+    sources = [
+        RetrievedSource(
+            text=chunk.text,
+            source=chunk.source,
+            score=chunk.score,
+        )
+        for chunk in chunks
+    ]
+
+    context = "\n\n".join(
+        f"[Источник: {chunk.source}]\n{chunk.text}"
+        for chunk in chunks
+    )
+
+    return context, sources
+
+def _build_response(
+    req: DebateRequest,
+    llm: LLMClient,
+    discussion,
+    final,
+    usage,
+    calls,
+    started: float,
+    retrieved_sources: list[RetrievedSource] | None = None,
+) -> DebateResponse:
     sgr = final if isinstance(final, JudgeSGR) else None
     return DebateResponse(
         task=req.task,
@@ -57,6 +89,7 @@ def _build_response(req: DebateRequest, llm: LLMClient, discussion, final, usage
         judge_mode=req.judge_mode,
         judge_analysis=sgr.analysis if sgr else None,
         judge_confidence=sgr.confidence if sgr else None,
+        retrieved_sources=retrieved_sources or [],
     )
 
 
@@ -90,17 +123,32 @@ async def health(llm: LLMClient = Depends(get_llm)):
 
 
 @app.post("/debate", response_model=DebateResponse)
-async def debate(req: DebateRequest, llm: LLMClient = Depends(get_llm)):
-    """Обычный запрос: ждёт конца обсуждения и возвращает весь результат одним JSON."""
+async def debate(
+    req: DebateRequest,
+    llm: LLMClient = Depends(get_llm),
+    retriever: BM25Retriever = Depends(get_retriever),
+):
+    """Обычный запрос с поиском контекста в базе знаний."""
     started = time.perf_counter()
+    context, sources = _retrieve_context(retriever, req.task)
+
     try:
         discussion, final, usage, calls = await run_debate(
-            llm, req.task, req.temperature, req.rounds,
-            req.prompt_version, req.judge_mode, req.security_enabled
+            llm,
+            req.task,
+            req.temperature,
+            req.rounds,
+            req.prompt_version,
+            req.judge_mode,
+            req.security_enabled,
+            retrieved_context=context,
         )
     except (LLMError, LLMValidationError) as e:
         raise HTTPException(status_code=502, detail=_error_text(e))
-    return _build_response(req, llm, discussion, final, usage, calls, started)
+
+    return _build_response(
+        req, llm, discussion, final, usage, calls, started, sources
+    )
 
 
 def _line(obj: dict) -> str:
@@ -108,35 +156,64 @@ def _line(obj: dict) -> str:
 
 
 @app.post("/debate/stream")
-async def debate_stream(req: DebateRequest, llm: LLMClient = Depends(get_llm)):
-    """То же обсуждение, но с потоком событий (по одному JSON на строку).
-
-    События: start — агент начал работу; entry — агент закончил;
-    result — итоговый ответ (как у /debate); error — ошибка.
-    """
+async def debate_stream(
+    req: DebateRequest,
+    llm: LLMClient = Depends(get_llm),
+    retriever: BM25Retriever = Depends(get_retriever),
+):
+    """Потоковое обсуждение с поиском контекста в базе знаний."""
     started = time.perf_counter()
+    context, sources = _retrieve_context(retriever, req.task)
 
     async def gen():
         try:
             async for ev in debate_events(
-                llm, req.task, req.temperature, req.rounds,
-                req.prompt_version, req.judge_mode, req.security_enabled
+                llm,
+                req.task,
+                req.temperature,
+                req.rounds,
+                req.prompt_version,
+                req.judge_mode,
+                req.security_enabled,
+                retrieved_context=context,
             ):
                 if ev["type"] == "start":
                     yield _line(ev)
+
                 elif ev["type"] == "entry":
-                    yield _line({"type": "entry", "entry": ev["entry"].model_dump()})
+                    yield _line({
+                        "type": "entry",
+                        "entry": ev["entry"].model_dump(),
+                    })
+
                 else:
-                    resp = _build_response(req, llm, ev["discussion"], ev["final"],
-                                           ev["usage"], ev["calls"], started)
-                    yield _line({"type": "result", "data": resp.model_dump()})
+                    resp = _build_response(
+                        req,
+                        llm,
+                        ev["discussion"],
+                        ev["final"],
+                        ev["usage"],
+                        ev["calls"],
+                        started,
+                        sources,
+                    )
+                    yield _line({
+                        "type": "result",
+                        "data": resp.model_dump(),
+                    })
+
         except (LLMError, LLMValidationError) as e:
             yield _line({"type": "error", "detail": _error_text(e)})
+
         except Exception:
             log.exception("Непредвиденная ошибка в обсуждении")
-            yield _line({"type": "error", "detail": "Внутренняя ошибка сервера"})
+            yield _line({
+                "type": "error",
+                "detail": "Внутренняя ошибка сервера",
+            })
 
     return StreamingResponse(
-        gen(), media_type="application/x-ndjson",
+        gen(),
+        media_type="application/x-ndjson",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

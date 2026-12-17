@@ -5,7 +5,8 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.llm import LLMClient
-from app.main import app, get_llm
+from app.main import app, get_llm, get_retriever
+from app.retriever import BM25Retriever
 
 OUT = {
     "researcher": {"position": "Использовать стороннего оператора.",
@@ -59,8 +60,12 @@ def make_client(contents, mode="json_schema", retries=1):
 def client_factory():
     def _make(contents, **kw):
         llm, fake = make_client(contents, **kw)
+
         app.dependency_overrides[get_llm] = lambda: llm
+        app.dependency_overrides[get_retriever] = lambda: BM25Retriever()
+
         return TestClient(app), fake
+
     yield _make
     app.dependency_overrides.clear()
 

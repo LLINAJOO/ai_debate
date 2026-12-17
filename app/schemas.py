@@ -35,6 +35,12 @@ class DebateRequest(BaseModel):
         description="Включение защитных инструкций и проверок безопасности.",
     )
 
+# ---------- Источники базы знаний ----------
+
+class RetrievedSource(BaseModel):
+    text: str
+    source: str
+    score: float
 
 # ---------- Структуры ответов агентов ----------
 # extra="forbid" -> additionalProperties: false (требование strict-режима).
@@ -216,3 +222,4 @@ class DebateResponse(BaseModel):
     judge_mode: str = "plain"
     judge_analysis: JudgeAnalysis | None = None   # шаги рассуждения Судьи (только в режиме sgr)
     judge_confidence: str | None = None             # уверенность Судьи (только в режиме sgr)
+    retrieved_sources: list[RetrievedSource] = Field(default_factory=list)
