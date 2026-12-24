@@ -1,0 +1,12 @@
+{
+  "tasks_total": 10,
+  "tasks_successful_api": 10,
+  "tool_selection_accuracy_percent": 100.0,
+  "tool_execution_success_rate_percent": 100.0,
+  "unnecessary_tool_call_rate_percent": 0.0,
+  "task_success_rate_percent": 100.0,
+  "total_tool_calls": 8,
+  "argument_validity_rate_percent": 100.0,
+  "valid_tool_arguments": 8,
+  "average_latency_seconds": 24.7
+}

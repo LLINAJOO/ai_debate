@@ -34,6 +34,10 @@ class DebateRequest(BaseModel):
         False,
         description="Включение защитных инструкций и проверок безопасности.",
     )
+    use_tools: bool = Field(
+        False,
+        description="Разрешить Исследователю самостоятельно выбирать и вызывать инструменты.",
+    )
 
 # ---------- Источники базы знаний ----------
 
@@ -223,3 +227,4 @@ class DebateResponse(BaseModel):
     judge_analysis: JudgeAnalysis | None = None   # шаги рассуждения Судьи (только в режиме sgr)
     judge_confidence: str | None = None             # уверенность Судьи (только в режиме sgr)
     retrieved_sources: list[RetrievedSource] = Field(default_factory=list)
+    tool_calls: list[dict] = Field(default_factory=list)

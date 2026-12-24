@@ -72,6 +72,7 @@ def _build_response(
     calls,
     started: float,
     retrieved_sources: list[RetrievedSource] | None = None,
+    tool_calls: list[dict] | None = None,
 ) -> DebateResponse:
     sgr = final if isinstance(final, JudgeSGR) else None
     return DebateResponse(
@@ -90,6 +91,7 @@ def _build_response(
         judge_analysis=sgr.analysis if sgr else None,
         judge_confidence=sgr.confidence if sgr else None,
         retrieved_sources=retrieved_sources or [],
+        tool_calls=tool_calls or [],
     )
 
 
@@ -130,10 +132,13 @@ async def debate(
 ):
     """Обычный запрос с поиском контекста в базе знаний."""
     started = time.perf_counter()
-    context, sources = _retrieve_context(retriever, req.task)
+    if req.use_tools:
+        context, sources = "", []
+    else:
+        context, sources = _retrieve_context(retriever, req.task)
 
     try:
-        discussion, final, usage, calls = await run_debate(
+        discussion, final, usage, calls, tool_calls = await run_debate(
             llm,
             req.task,
             req.temperature,
@@ -142,12 +147,14 @@ async def debate(
             req.judge_mode,
             req.security_enabled,
             retrieved_context=context,
+            use_tools=req.use_tools,
+            retriever=retriever if req.use_tools else None,
         )
     except (LLMError, LLMValidationError) as e:
         raise HTTPException(status_code=502, detail=_error_text(e))
 
     return _build_response(
-        req, llm, discussion, final, usage, calls, started, sources
+        req, llm, discussion, final, usage, calls, started, sources, tool_calls
     )
 
 
@@ -163,7 +170,10 @@ async def debate_stream(
 ):
     """Потоковое обсуждение с поиском контекста в базе знаний."""
     started = time.perf_counter()
-    context, sources = _retrieve_context(retriever, req.task)
+    if req.use_tools:
+        context, sources = "", []
+    else:
+        context, sources = _retrieve_context(retriever, req.task)
 
     async def gen():
         try:
@@ -176,6 +186,8 @@ async def debate_stream(
                 req.judge_mode,
                 req.security_enabled,
                 retrieved_context=context,
+                use_tools=req.use_tools,
+                retriever=retriever if req.use_tools else None,
             ):
                 if ev["type"] == "start":
                     yield _line(ev)

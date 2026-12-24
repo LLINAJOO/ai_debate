@@ -120,3 +120,96 @@ class LLMClient:
                 log.warning("Ответ не прошёл валидацию (попытка %d): %s", attempt + 1, e)
 
         raise LLMValidationError(str(last_error))
+
+    async def run_with_tools(
+        self,
+        *,
+        system: str,
+        user: str,
+        tools: list[dict],
+        execute_tool,
+        temperature: float,
+        max_tool_calls: int = 3,
+    ) -> tuple[str, Usage, int, list[dict]]:
+        """Запускает Function Calling и выполняет выбранные инструменты."""
+
+        if self.settings.llm_provider != "deepseek":
+            raise LLMError(
+                "Function Calling в текущей реализации настроен для DeepSeek."
+            )
+
+        messages = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ]
+
+        total = Usage(
+            prompt_tokens=0,
+            completion_tokens=0,
+            total_tokens=0,
+        )
+
+        tool_results = []
+        calls = 0
+
+        for _ in range(max_tool_calls + 1):
+            try:
+                response = await self._client.chat.completions.create(
+                    model=self.model,
+                    messages=messages,
+                    temperature=temperature,
+                    tools=tools,
+                    tool_choice="auto",
+                    extra_body={"thinking": {"type": "disabled"}},
+                )
+            except APIError as e:
+                raise LLMError(f"{type(e).__name__}: {e}") from e
+
+            if response.usage:
+                total.prompt_tokens += response.usage.prompt_tokens or 0
+                total.completion_tokens += response.usage.completion_tokens or 0
+                total.total_tokens += response.usage.total_tokens or 0
+
+            message = response.choices[0].message
+            tool_calls = message.tool_calls or []
+
+            if not tool_calls:
+                return (
+                    message.content or "",
+                    total,
+                    calls,
+                    tool_results,
+                )
+
+            messages.append(message.model_dump(exclude_none=True))
+
+            for tool_call in tool_calls:
+                name = tool_call.function.name
+                arguments = tool_call.function.arguments
+
+                calls += 1
+                log.info("Вызов инструмента: %s", name)
+
+                if calls > max_tool_calls:
+                    result = {"error": "Превышен лимит вызовов инструментов"}
+                else:
+                    result = execute_tool(name, arguments)
+
+                tool_results.append({
+                    "name": name,
+                    "arguments": arguments,
+                    "result": result,
+                })
+
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": tool_call.id,
+                    "content": json.dumps(result, ensure_ascii=False),
+                })
+
+        return (
+            "Достигнут лимит вызовов инструментов.",
+            total,
+            calls,
+            tool_results,
+        )

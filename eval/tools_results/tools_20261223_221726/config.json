@@ -1,0 +1,9 @@
+{
+  "started": "20261223_221726",
+  "model": "deepseek-flash",
+  "temperature": 0.0,
+  "rounds": 1,
+  "use_tools": true,
+  "dataset": "eval/tools_dataset.csv",
+  "tasks": 10
+}

@@ -7,6 +7,7 @@ from app.roles import DISCUSSION_ORDER, JUDGE, JUDGE_ID, ROLES, system_prompt
 from app.schemas import DiscussionEntry, JudgeOutput, JudgeSGR, Usage
 from app.sgr import JUDGE_SGR, SGR_SYSTEM
 from app.security import SECURITY_INSTRUCTIONS, sanitize_model_output
+from app.tools import TOOL_DEFINITIONS, execute_tool
 
 
 def _transcript(discussion: list[DiscussionEntry]) -> str:
@@ -116,12 +117,15 @@ async def debate_events(
     prompt_version: str | None = None, judge_mode: str = "plain",
     security_enabled: bool = False,
     retrieved_context: str = "",
+    use_tools: bool = False,
+    retriever=None,
 ) -> AsyncIterator[dict]:
     """Исследователь → Критик → Оппонент → Модератор (× rounds) → Судья.
 
     Выдаёт события: start (агент начал), entry (агент закончил), final (всё готово).
     """
     discussion: list[DiscussionEntry] = []
+    tool_calls_log = []
     total = Usage(prompt_tokens=0, completion_tokens=0, total_tokens=0)
     calls = 0
 
@@ -135,7 +139,33 @@ async def debate_events(
                 security_enabled=security_enabled,
                 retrieved_context=retrieved_context,
             )
-            out, usage = await _ask(llm, role, system, user, temperature, explicit)
+            if use_tools and role_id == "researcher":
+                tool_text, tool_usage, tool_calls, tool_results = (
+                    await llm.run_with_tools(
+                        system=system,
+                        user=user,
+                        tools=TOOL_DEFINITIONS,
+                        execute_tool=lambda name, args: execute_tool(
+                            name, args, retriever=retriever
+                        ),
+                        temperature=temperature,
+                        max_tool_calls=3,
+                    )
+                )
+
+                _add(total, tool_usage)
+                calls += tool_calls
+
+                if tool_results:
+                    tool_calls_log.extend(tool_results)
+                    user += (
+                        "\n\nРезультаты работы инструментов:\n"
+                        + json.dumps(tool_results, ensure_ascii=False, indent=2)
+                    )
+
+            out, usage = await _ask(
+                llm, role, system, user, temperature, explicit
+            )
             _add(total, usage)
             calls += 1
             if security_enabled:
@@ -165,8 +195,14 @@ async def debate_events(
     if security_enabled:
         final = sanitize_model_output(final)
 
-    yield {"type": "final", "discussion": discussion, "final": final,
-        "usage": total, "calls": calls}
+    yield {
+        "type": "final",
+        "discussion": discussion,
+        "final": final,
+        "usage": total,
+        "calls": calls,
+        "tool_calls": tool_calls_log,
+    }
 
 
 async def run_debate(
@@ -178,6 +214,8 @@ async def run_debate(
     judge_mode: str = "plain",
     security_enabled: bool = False,
     retrieved_context: str = "",
+    use_tools: bool = False,
+    retriever=None,
 ):
     """Запускает обсуждение целиком и возвращает итог."""
 
@@ -192,6 +230,8 @@ async def run_debate(
         judge_mode,
         security_enabled,
         retrieved_context,
+        use_tools,
+        retriever,
     ):
         if ev["type"] == "final":
             result = (
@@ -199,6 +239,7 @@ async def run_debate(
                 ev["final"],
                 ev["usage"],
                 ev["calls"],
+                ev["tool_calls"],
             )
 
     return result
